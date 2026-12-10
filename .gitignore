@@ -1,0 +1,4 @@
+﻿.idea/
+eda_analysis/.ipynb_checkpoints/
+secret.env logs/ 
+*.log
