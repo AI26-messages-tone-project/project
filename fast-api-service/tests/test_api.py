@@ -70,3 +70,127 @@ def test_delete_without_valid_token(client, headers):
     )
 
     assert response.status_code == 401
+    
+@pytest.mark.parametrize(
+    "field, value",
+    [
+        ("text", "   "),
+        ("text", "\t\n"),
+        ("unexpected_field", True),
+    ],
+)
+def test_predict_strict_validation(client, field, value):
+    """Доп пункт. Проверка пробельных строк и неизвестных полей."""
+
+    payload = {
+        "text": "Привет!",
+        "model_name": "svm",
+    }
+
+    payload[field] = value
+
+    response = client.post("/predict", json=payload)
+
+    assert response.status_code == 422
+
+    assert any(
+        error["loc"] == ["body", field]
+        for error in response.json()["detail"]
+    )
+
+
+@pytest.fixture(scope="session")
+def auth_headers(client):
+    """Получение JWT тестового администратора."""
+    from app.config import settings
+
+    response = client.post(
+        "/auth/login",
+        data={
+            "username": settings.ADMIN_USERNAME,
+            "password": settings.ADMIN_PASSWORD,
+        },
+    )
+
+    assert response.status_code == 200
+
+    token = response.json()["access_token"]
+
+    return {"Authorization": f"Bearer {token}"}
+
+@pytest.fixture
+def experiment_payload():
+    """Корректные тестовые данные эксперимента."""
+
+    return {
+        "model_name": "logreg",
+        "features_desc": "TEST: TF-IDF",
+        "hyperparams": "C=10",
+        "f1_macro": 0.846,
+    }
+    
+@pytest.mark.parametrize(
+    "field, value",
+    [
+        ("features_desc", ""),
+        ("features_desc", "   "),
+        ("hyperparams", ""),
+        ("hyperparams", "\t\n"),
+        ("unexpected_field", True),
+        ("created_by", "someone"),
+        ("f1_macro", True),
+        ("f1_macro", False),
+        ("f1_macro", "0.87"),
+        ("f1_macro", -0.01),
+        ("f1_macro", 1.01),
+    ],
+)
+def test_experiment_validation(
+    client,
+    auth_headers,
+    experiment_payload,
+    field,
+    value,
+):
+    """Проверка некорректных данных эксперимента."""
+
+    experiment_payload[field] = value
+
+    response = client.post(
+        "/experiments",
+        json=experiment_payload,
+        headers=auth_headers,
+    )
+
+    assert response.status_code == 422
+
+    assert any(
+        error["loc"] == ["body", field]
+        for error in response.json()["detail"]
+    )
+ 
+ 
+@pytest.mark.parametrize("score", [0, 0.87, 1])
+def test_experiment_valid_score(
+    client,
+    auth_headers,
+    experiment_payload,
+    score,
+):
+    """Проверка допустимых и граничных значений F1-score."""
+
+    experiment_payload["f1_macro"] = score
+
+    response = client.post(
+        "/experiments",
+        json=experiment_payload,
+        headers=auth_headers,
+    )
+
+    assert response.status_code == 201
+
+    data = response.json()
+
+    assert data["id"] > 0
+    assert data["f1_macro"] == pytest.approx(score)
+    assert data["model_name"] == experiment_payload["model_name"]

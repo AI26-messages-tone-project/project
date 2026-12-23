@@ -26,7 +26,16 @@ class TokenResponse(BaseModel):
 
 
 class PredictRequest(BaseModel):
-    text: str = Field(..., min_length=1, max_length=5000, examples=["Ты отличный человек!"])
+    model_config = ConfigDict(extra="forbid")
+
+    text: str = Field(
+        ...,
+        min_length=1,
+        max_length=5000,
+        pattern=r"\S",
+        examples=["Ты отличный человек!"],
+    )
+
     model_name: ModelChoice = Field(default="logreg")
 
 
@@ -48,10 +57,27 @@ class PredictResponse(BaseModel):
 
 
 class ExperimentCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     model_name: ModelChoice
-    features_desc: str = Field(..., examples=["words (1,2) + chars (3,4) TF-IDF"])
-    hyperparams: str = Field(..., examples=["C=10, thresholds=[0.35, 0.30, 0.25]"])
-    f1_macro: float = Field(..., ge=0.0, le=1.0, examples=[0.846])
+    features_desc: str = Field(
+        ...,
+        min_length=1,
+        pattern=r"\S",
+        examples=["words (1,2) + chars (3,4) TF-IDF"],
+    )
+    hyperparams: str = Field(
+        ...,
+        min_length=1,
+        pattern=r"\S",
+        examples=["C=10, thresholds=[0.35, 0.30, 0.25]"],
+    )
+    f1_macro: float = Field(
+        ...,
+        ge=0.0,
+        le=1.0,
+        strict=True,
+        examples=[0.846],
+    )
 
 
 class ExperimentResponse(ExperimentCreate):
