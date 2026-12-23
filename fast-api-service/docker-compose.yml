@@ -2,7 +2,7 @@ services:
   db:
     image: postgres:16-alpine
     restart: unless-stopped
-    environment:
+    environment: &pg_settings
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: postgres
       POSTGRES_DB: toxicity_db
@@ -24,6 +24,30 @@ services:
     depends_on:
       db:
         condition: service_healthy
-
+  test-db-init:
+    image: postgres:16-alpine
+    profiles: ["test"]
+    depends_on:
+      db:
+        condition: service_healthy
+    environment: *pg_settings
+    volumes:
+      - ./tests/init_test_db.sql:/init_test_db.sql:ro
+    entrypoint: ["sh", "-ec"]
+    command:
+      - |
+        export PGPASSWORD="$$POSTGRES_PASSWORD"
+        exec psql -X -h db -U "$$POSTGRES_USER" -d postgres -v ON_ERROR_STOP=1 -f /init_test_db.sql  
+  tests:
+    profiles: ["test"]
+    build:
+      context: .
+      target: tests
+    depends_on:
+      test-db-init:
+        condition: service_completed_successfully
+    environment:
+      <<: *pg_settings
+      POSTGRES_DB: toxicity_test_db
 volumes:
   postgres_data:
