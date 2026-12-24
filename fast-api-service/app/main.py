@@ -84,7 +84,7 @@ async def login(form_data: OAuth2PasswordRequestForm = Depends()) -> TokenRespon
 
 
 @app.post(
-    "/predict",
+    "/forward",
     response_model=PredictResponse,
     status_code=status.HTTP_201_CREATED,
     tags=["Inference"],

@@ -20,7 +20,7 @@ def test_predict(client, model_name):
     text = "Ты мудак"
 
     response = client.post(
-        "/predict",
+        "/forward",
         json={
             "text": text,
             "model_name": model_name
@@ -49,7 +49,7 @@ def test_predict(client, model_name):
 )
 def test_invalid_input(client, payload):
     """Пункт 3 тестов. Неверные входные данные дают 422"""
-    response = client.post("/predict", json=payload)
+    response = client.post("/forward", json=payload)
 
     assert response.status_code == 422
     assert "detail" in response.json()
@@ -89,7 +89,7 @@ def test_predict_strict_validation(client, field, value):
 
     payload[field] = value
 
-    response = client.post("/predict", json=payload)
+    response = client.post("/forward", json=payload)
 
     assert response.status_code == 422
 
