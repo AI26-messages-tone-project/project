@@ -1,0 +1,20 @@
+# Переменные окружения и секреты
+.env
+.env.*
+
+# Виртуальные окружения Python
+.venv/
+venv/
+
+# Кэш Python
+**/__pycache__/
+**/*.py[cod]
+
+# Кэш тестирования
+.pytest_cache/
+
+# Служебные файлы Git
+.git/
+
+# Исходный датасет
+dataset_updated.csv

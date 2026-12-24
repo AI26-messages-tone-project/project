@@ -1,15 +1,14 @@
 from contextlib import asynccontextmanager
-from pathlib import Path
-import joblib
-import numpy as np
-from fastapi import Depends, FastAPI, HTTPException, Request, Response, status
+
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, status
 from fastapi.security import OAuth2PasswordRequestForm
-from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app import repository
 from app.config import settings
-from app.database import Base, engine, get_db
-from app.models import Experiment, Prediction
+from app.database import get_db
+from app.inference import classify_text, load_artifacts
+from app.models import Experiment
 from app.schemas import (
     ExperimentCreate,
     ExperimentResponse,
@@ -25,19 +24,8 @@ from app.security import create_access_token, get_current_user
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # Создаём таблицы в БД при старте (для пет-проекта удобно без лишних шагов)
-    async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
-
-    # Загружаем доступные ML-артефакты
-    loaded_artifacts = {}
-    artifacts_path = Path(settings.ARTIFACTS_DIR)
-    for model_key in ("logreg", "svm"):
-        file_path = artifacts_path / f"{model_key}_toxicity.joblib"
-        if file_path.exists():
-            loaded_artifacts[model_key] = joblib.load(file_path)
-
-    app.state.artifacts = loaded_artifacts
+    await repository.init_db()
+    app.state.artifacts = load_artifacts(settings.ARTIFACTS_DIR)
     yield
     app.state.artifacts.clear()
 
@@ -70,7 +58,7 @@ async def health_check(
 ) -> HealthResponse:
     db_status = "connected"
     try:
-        await db.execute(text("SELECT 1"))
+        await repository.check_connection(db)
     except Exception:
         db_status = "disconnected"
 
@@ -96,7 +84,7 @@ async def login(form_data: OAuth2PasswordRequestForm = Depends()) -> TokenRespon
 
 
 @app.post(
-    "/predict",
+    "/forward",
     response_model=PredictResponse,
     status_code=status.HTTP_201_CREATED,
     tags=["Inference"],
@@ -113,37 +101,14 @@ async def predict(
             detail=f"Модель '{payload.model_name}' пока не загружена на сервер.",
         )
 
-    pipeline = artifact["pipeline"]
-    labels_order: list[str] = artifact["labels"]
-    thresholds = np.array(artifact["thresholds"])
-
-    if hasattr(pipeline, "predict_proba"):
-        probs = pipeline.predict_proba([payload.text])[0]
-    else:
-        scores = pipeline.decision_function([payload.text])[0]
-        probs = 1.0 / (1.0 + np.exp(-scores))
-
-    binary_preds = (probs >= thresholds).astype(int)
-
-    predicted_labels = [
-        label for label, flag in zip(labels_order, binary_preds) if flag == 1
-    ]
-    if not predicted_labels:
-        predicted_labels = ["normal"]
-
-    probs_map = {
-        label: round(float(prob), 4) for label, prob in zip(labels_order, probs)
-    }
-
-    record = Prediction(
+    predicted_labels, probs_map = classify_text(payload.text, artifact)
+    record = await repository.create_prediction(
+        db,
         text=payload.text,
         model_name=payload.model_name,
         labels=predicted_labels,
         probabilities=probs_map,
     )
-    db.add(record)
-    await db.commit()
-    await db.refresh(record)
 
     return PredictResponse(
         id=record.id,
@@ -159,9 +124,7 @@ async def predict(
 async def list_predictions(
     limit: int = 20, db: AsyncSession = Depends(get_db)
 ) -> list[PredictResponse]:
-    stmt = select(Prediction).order_by(Prediction.id.desc()).limit(limit)
-    result = await db.execute(stmt)
-    rows = result.scalars().all()
+    rows = await repository.list_predictions(db, limit=limit)
     return [
         PredictResponse(
             id=r.id,
@@ -185,14 +148,12 @@ async def delete_prediction(
     db: AsyncSession = Depends(get_db),
     current_user: str = Depends(get_current_user),
 ) -> Response:
-    record = await db.get(Prediction, prediction_id)
-    if record is None:
+    deleted = await repository.delete_prediction(db, prediction_id)
+    if not deleted:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Запись с id={prediction_id} не найдена",
         )
-    await db.delete(record)
-    await db.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
@@ -207,23 +168,43 @@ async def create_experiment(
     db: AsyncSession = Depends(get_db),
     current_user: str = Depends(get_current_user),
 ) -> Experiment:
-    exp = Experiment(
+    return await repository.create_experiment(
+        db,
         model_name=payload.model_name,
         features_desc=payload.features_desc,
         hyperparams=payload.hyperparams,
         f1_macro=payload.f1_macro,
         created_by=current_user,
     )
-    db.add(exp)
-    await db.commit()
-    await db.refresh(exp)
-    return exp
 
 
-@app.get("/experiments", response_model=list[ExperimentResponse], tags=["Experiments"])
+@app.get(
+    "/experiments",
+    response_model=list[ExperimentResponse],
+    tags=["Experiments"],
+)
 async def list_experiments(
+    limit: int = Query(
+        default=20,
+        gt=0,
+        description="Количество записей на странице",
+    ),
+    offset: int = Query(
+        default=0,
+        ge=0,
+        description="Количество пропускаемых записей",
+    ),
+    model_name: str | None = Query(
+        default=None,
+        description="Фильтрация по названию модели",
+    ),
     db: AsyncSession = Depends(get_db),
 ) -> list[Experiment]:
-    stmt = select(Experiment).order_by(Experiment.id.desc())
-    result = await db.execute(stmt)
-    return list(result.scalars().all())
+    """Получение списка экспериментов с фильтрацией и пагинацией."""
+
+    return await repository.list_experiments(
+        db,
+        limit=limit,
+        offset=offset,
+        model_name=model_name,
+    )
