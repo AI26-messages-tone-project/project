@@ -2,7 +2,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 import joblib
 import numpy as np
-from fastapi import Depends, FastAPI, HTTPException, Request, Response, status
+from fastapi import Depends, FastAPI, HTTPException, Request, Response, status, Query
 from fastapi.security import OAuth2PasswordRequestForm
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -220,10 +220,44 @@ async def create_experiment(
     return exp
 
 
-@app.get("/experiments", response_model=list[ExperimentResponse], tags=["Experiments"])
+@app.get(
+    "/experiments",
+    response_model=list[ExperimentResponse],
+    tags=["Experiments"],
+)
 async def list_experiments(
+    limit: int = Query(
+        default=20,
+        gt=0,
+        description="Количество записей на странице",
+    ),
+    offset: int = Query(
+        default=0,
+        ge=0,
+        description="Количество пропускаемых записей",
+    ),
+    model_name: str | None = Query(
+        default=None,
+        description="Фильтрация по названию модели",
+    ),
     db: AsyncSession = Depends(get_db),
 ) -> list[Experiment]:
-    stmt = select(Experiment).order_by(Experiment.id.desc())
+    """Получение списка экспериментов с фильтрацией и пагинацией."""
+
+    stmt = select(Experiment)
+
+    # Фильтрация по модели
+    if model_name is not None:
+        stmt = stmt.where(Experiment.model_name == model_name)
+
+    # Устойчивая сортировка и пагинация
+    stmt = (
+        stmt
+        .order_by(Experiment.id.desc())
+        .offset(offset)
+        .limit(limit)
+    )
+
     result = await db.execute(stmt)
+
     return list(result.scalars().all())
